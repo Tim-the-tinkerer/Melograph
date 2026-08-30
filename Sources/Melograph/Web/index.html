@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Melograph Worker</title>
+</head>
+<body>
+  <script src="worker.js"></script>
+  <script>
+    window.onerror = function (msg, src, line) {
+      try {
+        window.webkit.messageHandlers.fail.postMessage({
+          error: String(msg) + " (" + src + ":" + line + ")",
+        });
+      } catch (_) {}
+    };
+    function log(message) {
+      try { window.webkit.messageHandlers.log.postMessage({ message: String(message) }); } catch (_) {}
+    }
+    (async function () {
+      try {
+        log("index loaded, worker=" + typeof window.__melograph);
+        if (!window.__melograph) {
+          throw new Error("Transcription worker failed to load.");
+        }
+        log("loading model");
+        const info = await window.__melograph.ready();
+        log("model ready " + JSON.stringify(info));
+        window.webkit.messageHandlers.ready.postMessage(info);
+      } catch (err) {
+        log("ready failed " + String(err && err.message ? err.message : err));
+        window.webkit.messageHandlers.fail.postMessage({
+          error: String(err && err.message ? err.message : err),
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

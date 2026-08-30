@@ -1,0 +1,87 @@
+# Changelog
+
+All notable changes to **Melograph** are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project aims to follow [Semantic Versioning](https://semver.org/).
+
+## [1.2.0] - 2026-08-29
+
+### Added
+
+- Open **video** files (MP4, MOV, M4V, and other AVFoundation movies). Melograph extracts the soundtrack, transcribes it to MIDI, and can play the picture with **Video**.
+- Added explicit **Unified** and **Separated** styles for **3 Parts** playback and export.
+- **Unified** keeps Bass, Harmony, and Melody on separate tracks/channels while using the selected instrument for all three.
+- **Separated** uses Acoustic Bass for Bass, String Ensemble 1 for Harmony, and the selected instrument for Melody.
+- Added an in-app recommendation for **Unified** on short clips (under 60 seconds) and Sensitive transcriptions, where role assignment is more likely to jump between tracks.
+
+### Changed
+
+- **Unified** is now the default 3-part style. This is more forgiving for short clips, speech-heavy audio, drones, and uncertain transcriptions while preserving editable track separation.
+- The Instrument help text now explains how its behavior differs between Unified and Separated styles.
+
+## [1.1.4] - 2026-08-28
+
+### Fixed
+
+- Restored role-specific instruments for **3 Parts** playback and export.
+- Bass now uses Acoustic Bass (GM program 32), Harmony uses String Ensemble 1 (GM program 48), and Melody continues to use the instrument picker.
+- Fixed format-1 exports incorrectly writing the selected Melody program to all three musical tracks.
+
+## [1.1.3] - 2026-08-27
+
+### Changed
+
+- The Instrument picker now sets the timbre for every part, including Bass and Harmony in **3 Parts**. Choosing Pad 2 (Warm) (or any other GM program) again sounds like a single instrument across the transcription.
+- 3 Parts still splits notes onto separate tracks/channels; it no longer forces Acoustic Bass and String Ensemble.
+
+## [1.1.2] - 2026-08-27
+
+### Changed
+
+- Split the bottom bar into a transport row and an options row so Sensitivity, Export, and Instrument no longer wrap or clip.
+- Sensitivity / Export / Instrument now use fixed captions with hidden picker labels, matching Glyphone.
+- Header no longer repeats the note-count status once a transcription is on screen.
+
+## [1.1.1] - 2026-08-27
+
+### Changed
+
+- Instrument picker now matches Glyphone: favorites first, then the full General MIDI set (128 programs).
+
+## [1.1.0] - 2026-08-28
+
+### Added
+
+- Added **3 Parts** post-transcription separation into Bass, Harmony, and Melody.
+- Added Standard MIDI File **format 1** multitrack export with a conductor track plus separate Bass, Harmony, and Melody tracks.
+- Added musical register guardrails to the 3-part separator:
+  - soft G3 Bass ceiling with continuity exceptions
+  - adaptive handling of isolated extreme-high Melody detections
+- Added true **3-part in-app playback**. Bass, Harmony, and Melody now play simultaneously on separate MIDI channels with Acoustic Bass, String Ensemble 1, and the selected Melody instrument.
+- Changing the Export picker between **Single Track** and **3 Parts** now immediately changes the in-app MIDI audition without retranscribing the audio.
+
+### Fixed
+
+- Fixed a launch-time `Bundle.module` assertion in hand-assembled app bundles.
+- Runtime resource lookup now uses the app's directly packaged `Contents/Resources` files and safe fallbacks.
+- `build-app.sh` now asks SwiftPM for its architecture-specific release output path before copying the executable and generated resource bundle.
+- Fixed the MIDI preview previously always playing the original single-track transcription even when **3 Parts** was selected.
+
+### Changed
+
+- **3 Parts** is the default MIDI export/playback mode; **Single Track** remains available for the original format-0 behavior.
+- Version updated to **1.1.0 (build 2)**.
+
+## [1.0.0] - 2026-08-27
+
+### Added
+
+- Initial macOS app: **audio-to-MIDI** transcription.
+- Drag-and-drop, File → Open, and microphone recording.
+- On-device Basic Pitch model (Spotify) for polyphonic note detection.
+- Waveform, piano roll, and keyboard preview.
+- Original audio vs MIDI playback through the macOS DLS synth.
+- Sensitivity presets and General MIDI instrument picker.
+- Standard MIDI file export.
+- App icon, SwiftPM package, and `build-app.sh` release packaging.
