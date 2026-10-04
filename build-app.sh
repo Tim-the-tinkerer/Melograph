@@ -34,6 +34,9 @@ if [[ ! -x "${BIN}" ]]; then
     exit 1
 fi
 
+echo "XOR self-test..."
+"${BIN}" --xor-self-test
+
 echo "Assembling ${APP}..."
 rm -rf "${APP}"
 mkdir -p "${APP}/Contents/MacOS"

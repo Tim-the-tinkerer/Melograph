@@ -135,9 +135,35 @@ enum GMInstruments {
         "Telephone Ring", "Helicopter", "Applause", "Gunshot",
     ]
 
-    static let favorites: [UInt8] = [0, 4, 6, 10, 11, 12, 19, 24, 40, 46, 48, 52, 68, 73, 79, 88, 108]
+    /// Pad 1 (88) stays in the Pad family so it sits with Pads 2–8.
+    static let favorites: [UInt8] = [0, 4, 6, 10, 11, 12, 19, 24, 40, 46, 48, 52, 68, 73, 79, 108]
+
+    /// In-app voice. General MIDI programs stop at 127, and 127 is Gunshot,
+    /// so this sentinel must never be written or sent as a program change.
+    static let theremin: UInt8 = 255
+
+    /// Closest simple tone in the General MIDI set. Used only in exported files.
+    static let thereminFallback: UInt8 = 79
+
+    static let families: [GMFamily] = GMFamily.make(names)
+
+    static func isTheremin(_ program: UInt8) -> Bool {
+        program == theremin
+    }
+
+    static func generalMIDIProgram(_ program: UInt8) -> UInt8 {
+        if program == theremin { return thereminFallback }
+        return min(127, program)
+    }
+
+    static func trackTitle(_ title: String, program: UInt8) -> String {
+        guard program == theremin else { return title }
+        if title.hasSuffix(" (Theremin)") { return title }
+        return title + " (Theremin)"
+    }
 
     static func name(for program: UInt8) -> String {
+        if program == theremin { return "Theremin" }
         let i = Int(program)
         guard i >= 0, i < names.count else { return "Program \(program)" }
         return names[i]
@@ -149,5 +175,41 @@ enum GMInstruments {
             return String(full[..<paren]).trimmingCharacters(in: .whitespaces)
         }
         return full
+    }
+}
+
+struct GMFamily: Identifiable {
+    let name: String
+    let programs: [UInt8]
+
+    var id: String { name }
+
+    var menuPrograms: [UInt8] {
+        programs.filter { !GMInstruments.favorites.contains($0) }
+    }
+
+    fileprivate static func make(_ names: [String]) -> [GMFamily] {
+        let spans: [(String, Int)] = [
+            ("Piano", 0),
+            ("Chromatic Percussion", 8),
+            ("Organ", 16),
+            ("Guitar", 24),
+            ("Bass", 32),
+            ("Strings", 40),
+            ("Ensemble", 48),
+            ("Brass", 56),
+            ("Reed", 64),
+            ("Pipe", 72),
+            ("Lead", 80),
+            ("Pad", 88),
+            ("FX", 96),
+            ("Ethnic", 104),
+            ("Percussive", 112),
+            ("Sound Effects", 120),
+        ]
+        return spans.enumerated().map { index, span in
+            let end = index + 1 < spans.count ? spans[index + 1].1 : min(128, names.count)
+            return GMFamily(name: span.0, programs: (span.1..<end).map { UInt8($0) })
+        }
     }
 }

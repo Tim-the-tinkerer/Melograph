@@ -5,6 +5,51 @@ All notable changes to **Melograph** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-10-03
+
+### Added
+
+- **Edit notes** after a transcription. Turn it on and click a note in the piano roll to leave it out of playback and the exported MIDI. ⌘Z puts a note back. Changing sensitivity detects the notes again.
+
+## [1.4.2] - 2026-10-03
+
+### Changed
+
+- A Theremin track now also stores the instrument name Theremin, so another player can tell it from Ocarina.
+
+## [1.4.1] - 2026-10-03
+
+### Fixed
+
+- Theremin stays on the written pitch. The tone is softer, notes no longer start flat, and chords no longer clip on the way through the reverb.
+
+## [1.4.0] - 2026-10-03
+
+### Added
+
+- **Theremin** in the instrument menu. It plays in the app as its own voice. Exported MIDI uses Ocarina and adds `(Theremin)` to the track name, because General MIDI has no theremin patch.
+
+### Changed
+
+- The instrument menu groups General MIDI programs by family. Pad 1 sits with Pads 2–8. Favorites stay at the top.
+
+## [1.3.1] - 2026-10-03
+
+### Changed
+
+- Suggested export names include the export mode. Transcription uses `Single Track` or `3 Parts Unified` / `3 Parts Separated`. XOR uses `Interference` or `With Sources`.
+
+## [1.3.0] - 2026-10-03
+
+### Added
+
+- **XOR** mode. Choose two MIDI files and Melograph samples their note-velocity grids, XORs the cells, and plays the difference as a third voice.
+- Matching velocities cancel. A note in only one file passes through. Two different velocities leave the bitwise difference, which is what makes the interference glitch.
+- Grid sizes from 1/8 to 1/64, at Voice A’s opening tempo. Finer grids stutter more where the parts drift.
+- Hear Voice A, Voice B, and the interference together or alone. The interference defaults to Lead 2 (sawtooth).
+- Export the interference as one MIDI track, or export all three parts on separate tracks.
+- File → XOR Two MIDI Files… (⇧⌘O). Dropping MIDI, or opening a `.mid` file, switches into XOR mode.
+
 ## [1.2.0] - 2026-08-29
 
 ### Added

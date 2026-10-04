@@ -65,6 +65,30 @@ enum MIDIWriter {
         return smf(format: 1, ppq: ppq, tracks: [conductor, bass, harmony, melody])
     }
 
+    /// Format 1 file: a conductor track, then one musical track per voice.
+    static func layeredData(
+        voices: [(title: String, notes: [NoteEvent], channel: UInt8, program: UInt8)],
+        bpm: Double = 120,
+        ppq: Int = 480,
+        title: String = "Melograph"
+    ) -> Data {
+        let timing = Timing(bpm: bpm, ppq: ppq)
+        var tracks = [conductorTrack(title: title, timing: timing)]
+        for voice in voices {
+            tracks.append(
+                musicalTrack(
+                    notes: voice.notes,
+                    title: voice.title,
+                    channel: voice.channel,
+                    program: voice.program,
+                    timing: timing,
+                    includeTempo: false
+                )
+            )
+        }
+        return smf(format: 1, ppq: ppq, tracks: tracks)
+    }
+
     private struct Timing {
         let ppq: Int
         let usPerQuarter: UInt32
@@ -98,13 +122,19 @@ enum MIDIWriter {
         includeTempo: Bool
     ) -> Data {
         let safeChannel = min(15, channel)
-        var events: [MIDIEvent] = includeTempo ? commonMetaEvents(title: title, timing: timing) : []
+        // 255 is the in-app Theremin. Clamping it would store Gunshot (127).
+        let writtenProgram = GMInstruments.generalMIDIProgram(program)
+        let writtenTitle = GMInstruments.trackTitle(title, program: program)
+        var events: [MIDIEvent] = includeTempo ? commonMetaEvents(title: writtenTitle, timing: timing) : []
 
         if !includeTempo {
-            events.append(trackNameEvent(title, rank: 2))
+            events.append(trackNameEvent(writtenTitle, rank: 2))
+        }
+        if GMInstruments.isTheremin(program) {
+            events.append(instrumentNameEvent("Theremin", rank: 3))
         }
         events.append(
-            MIDIEvent(tick: 0, bytes: [0xC0 | safeChannel, min(127, program)], rank: 3)
+            MIDIEvent(tick: 0, bytes: [0xC0 | safeChannel, writtenProgram], rank: 4)
         )
 
         for note in notes {
@@ -136,10 +166,18 @@ enum MIDIWriter {
     }
 
     private static func trackNameEvent(_ name: String, rank: Int) -> MIDIEvent {
+        metaTextEvent(0x03, name, rank: rank)
+    }
+
+    private static func instrumentNameEvent(_ name: String, rank: Int) -> MIDIEvent {
+        metaTextEvent(0x04, name, rank: rank)
+    }
+
+    private static func metaTextEvent(_ type: UInt8, _ name: String, rank: Int) -> MIDIEvent {
         let nameBytes = Array(name.utf8.prefix(120))
         return MIDIEvent(
             tick: 0,
-            bytes: [0xFF, 0x03, UInt8(nameBytes.count)] + nameBytes,
+            bytes: [0xFF, type, UInt8(nameBytes.count)] + nameBytes,
             rank: rank
         )
     }

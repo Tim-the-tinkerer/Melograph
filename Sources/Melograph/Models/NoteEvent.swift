@@ -6,16 +6,28 @@ struct NoteEvent: Identifiable, Equatable, Codable, Hashable {
     var duration: TimeInterval
     var pitch: UInt8
     var amplitude: Double
+    /// Exact MIDI velocity for notes that came from a file or the XOR grid.
+    /// Transcription leaves this nil and uses the amplitude curve.
+    var velocity: UInt8? = nil
 
     var end: TimeInterval { start + max(0, duration) }
 
     var midiVelocity: UInt8 {
+        if let velocity {
+            return min(127, max(1, velocity))
+        }
         let clamped = max(0, min(1, amplitude))
         let mapped = (sqrt(clamped) * 126.0 + 1.0).rounded()
         return UInt8(min(127, max(1, mapped)))
     }
 
     var pitchName: String { NoteNames.name(pitch) }
+
+    /// Brightness for the piano roll. Matches `midiVelocity` when velocity is exact.
+    static func amplitude(forMIDIVelocity velocity: UInt8) -> Double {
+        let unit = Double(min(127, max(1, velocity)) - 1) / 126.0
+        return unit * unit
+    }
 }
 
 enum NoteNames {

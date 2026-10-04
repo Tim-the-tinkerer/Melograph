@@ -12,8 +12,10 @@ Transcription uses [Basic Pitch](https://github.com/spotify/basic-pitch), the li
 - Live **waveform**, **piano roll**, and **keyboard**
 - Play the original audio or the transcribed MIDI (macOS General MIDI synth), including simultaneous 3-part Bass/Harmony/Melody audition
 - Sensitivity: Strict / Balanced / Sensitive
-- Instrument picker with the same General MIDI set as Glyphone (favorites, then all 128 programs)
+- **Edit notes** after a transcription: click notes out of the piano roll. Playback and export keep what’s left. ⌘Z puts a note back
+- Instrument picker for the General MIDI set, grouped by family, plus a Theremin. Favorites stay at the top, and Pad 1 sits with the other pads. Theremin plays in the app; a MIDI file stores it as Ocarina, adds `(Theremin)` to the track name, and writes the instrument name Theremin
 - Export either a single-track format-0 MIDI or a 3-part format-1 MIDI (`.mid`)
+- **XOR** two MIDI files into an interference sequence: their note-velocity grids are combined bitwise, and the difference plays as a glitchy third voice
 
 Works best on a **single instrument or vocal**. Mixed full-band recordings still produce notes, but they are a starting point, not a perfect score.
 
@@ -46,11 +48,23 @@ To rebuild the bundled transcription worker after changing `Scripts/worker-src.j
 5. Tweak **Sensitivity** if you want more or fewer notes — re-decode is instant after the first pass.
 6. **Export MIDI** (⌘S) and open the file in a DAW or in Pianola.
 
-Keyboard: **Space** play/pause MIDI · **⌘O** open · **⌘S** export · **⌘R** record · **⌘.** stop.
+Keyboard: **Space** play/pause MIDI · **⌘O** open · **⇧⌘O** XOR two MIDI files · **⌘S** export · **⌘R** record · **⌘.** stop.
+
+## XOR interference
+
+Switch to **XOR**, or choose File → XOR Two MIDI Files…. Give Melograph two Standard MIDI files. It lines them up from the first tick and samples both onto one grid (1/8, 1/16, 1/32, or 1/64) at Voice A’s opening tempo.
+
+Each cell stores the velocity sounding there, from 0 to 127. The cells are combined with a bitwise XOR:
+
+- The same velocity in both files becomes silence.
+- A note in only one file keeps its velocity.
+- Two different velocities leave the leftover bits. That residual is the glitchy part of the third voice.
+
+Dim bars in the piano roll are the sources. Bright bars are the interference. **Hear** can play Voice A and Voice B under it. Export writes the interference alone, or a format-1 file with all three tracks. The suggested file name ends with the export mode, `Interference` or `With Sources`. The grid follows Voice A’s tempo, so two files that start on the same downbeat interfere in time. A finer grid keeps more of their rhythmic disagreement.
 
 ## Tech
 
-SwiftUI + AppKit shell. Audio is decoded and resampled to 22 050 Hz mono with `AVAudioFile` / `AVAudioConverter`. Video files are opened with `AVAssetReader`, which pulls the soundtrack (and shows a preview when a picture track is present). Note transcription runs Spotify Basic Pitch (TensorFlow.js) in a hidden `WKWebView`. MIDI is written locally as SMF format 0 (Single Track) or format 1 (3 Parts). Playback uses the macOS DLS General MIDI synth via `AVAudioEngine`; 3 Parts auditions Bass, Harmony, and Melody simultaneously on separate MIDI channels with either a Unified or Separated timbre style.
+SwiftUI + AppKit shell. Audio is decoded and resampled to 22 050 Hz mono with `AVAudioFile` / `AVAudioConverter`. Video files are opened with `AVAssetReader`, which pulls the soundtrack (and shows a preview when a picture track is present). Note transcription runs Spotify Basic Pitch (TensorFlow.js) in a hidden `WKWebView`. MIDI is written locally as SMF format 0 (Single Track) or format 1 (3 Parts). Playback uses the macOS DLS General MIDI synth via `AVAudioEngine`, plus an in-app Theremin. 3 Parts auditions Bass, Harmony, and Melody simultaneously on separate MIDI channels with either a Unified or Separated timbre style.
 
 Basic Pitch is licensed under Apache 2.0. See [NOTICE](NOTICE).
 

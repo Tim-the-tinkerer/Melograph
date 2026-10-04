@@ -7,13 +7,19 @@ struct PianoRollView: View {
     let pitchMin: UInt8
     let pitchMax: UInt8
     let active: Set<UInt8>
+    var ghosts: [NoteEvent] = []
+    var editing = false
     var onSeek: (TimeInterval) -> Void
+    var onRemove: ((Int) -> Void)? = nil
+
+    @State private var hoveredNoteID: Int?
 
     var body: some View {
         GeometryReader { geo in
             let layout = makeLayout(size: geo.size)
             Canvas { ctx, size in
                 drawGrid(ctx: ctx, size: size, layout: layout)
+                drawGhosts(ctx: ctx, size: size, layout: layout)
                 drawNotes(ctx: ctx, size: size, layout: layout)
                 drawPlayhead(ctx: ctx, size: size, layout: layout)
             }
@@ -21,15 +27,36 @@ struct PianoRollView: View {
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                    .strokeBorder(editing ? Color.accentColor.opacity(0.85) : Color.primary.opacity(0.08), lineWidth: editing ? 1.5 : 1)
             )
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard !editing else { return }
                         onSeek(time(atX: value.location.x, width: geo.size.width, layout: layout))
                     }
+                    .onEnded { value in
+                        guard editing else { return }
+                        if let id = noteID(at: value.location, size: geo.size, layout: layout) {
+                            onRemove?(id)
+                        } else {
+                            onSeek(time(atX: value.location.x, width: geo.size.width, layout: layout))
+                        }
+                    }
             )
+            .onContinuousHover { phase in
+                guard editing else {
+                    hoveredNoteID = nil
+                    return
+                }
+                switch phase {
+                case .active(let location):
+                    hoveredNoteID = noteID(at: location, size: geo.size, layout: layout)
+                case .ended:
+                    hoveredNoteID = nil
+                }
+            }
         }
     }
 
@@ -105,27 +132,61 @@ struct PianoRollView: View {
         }
     }
 
-    private func drawNotes(ctx: GraphicsContext, size: CGSize, layout: Layout) {
+    private func drawGhosts(ctx: GraphicsContext, size: CGSize, layout: Layout) {
         let windowEnd = layout.windowStart + layout.window
-        for note in notes {
+        for note in ghosts {
             if note.end < layout.windowStart || note.start > windowEnd { continue }
             let pitch = Int(note.pitch)
             if pitch < layout.pitchLo || pitch > layout.pitchHi { continue }
             let i = layout.pitchHi - pitch
             let x = xPos(time: note.start, width: size.width, layout: layout)
             let x2 = xPos(time: note.end, width: size.width, layout: layout)
-            let w = max(3, x2 - x)
+            let w = max(2, x2 - x)
             let y = 4 + CGFloat(i) * layout.rowH + 1
             let h = max(2, layout.rowH - 2)
-            let lit = active.contains(note.pitch) && currentTime >= note.start && currentTime < note.end
             let rect = CGRect(x: x, y: y, width: w, height: h)
             let path = Path(roundedRect: rect, cornerRadius: min(3, h / 2))
-            let alpha = 0.45 + note.amplitude * 0.55
-            ctx.fill(
-                path,
-                with: .color(lit ? Color.yellow.opacity(0.95) : Color.accentColor.opacity(alpha))
-            )
+            ctx.fill(path, with: .color(Color.primary.opacity(0.22)))
         }
+    }
+
+    private func drawNotes(ctx: GraphicsContext, size: CGSize, layout: Layout) {
+        for note in notes {
+            guard let rect = barRect(note: note, size: size, layout: layout) else { continue }
+            let path = Path(roundedRect: rect, cornerRadius: min(3, rect.height / 2))
+            let lit = active.contains(note.pitch) && currentTime >= note.start && currentTime < note.end
+            let alpha = 0.45 + note.amplitude * 0.55
+            let color: Color
+            if editing && hoveredNoteID == note.id {
+                color = Color.red.opacity(0.85)
+            } else if lit {
+                color = Color.yellow.opacity(0.95)
+            } else {
+                color = Color.accentColor.opacity(alpha)
+            }
+            ctx.fill(path, with: .color(color))
+        }
+    }
+
+    private func barRect(note: NoteEvent, size: CGSize, layout: Layout) -> CGRect? {
+        let windowEnd = layout.windowStart + layout.window
+        if note.end < layout.windowStart || note.start > windowEnd { return nil }
+        let pitch = Int(note.pitch)
+        if pitch < layout.pitchLo || pitch > layout.pitchHi { return nil }
+        let i = layout.pitchHi - pitch
+        let x = xPos(time: note.start, width: size.width, layout: layout)
+        let x2 = xPos(time: note.end, width: size.width, layout: layout)
+        let y = 4 + CGFloat(i) * layout.rowH + 1
+        let h = max(2, layout.rowH - 2)
+        return CGRect(x: x, y: y, width: max(3, x2 - x), height: h)
+    }
+
+    private func noteID(at point: CGPoint, size: CGSize, layout: Layout) -> Int? {
+        for note in notes.reversed() {
+            guard let rect = barRect(note: note, size: size, layout: layout), rect.contains(point) else { continue }
+            return note.id
+        }
+        return nil
     }
 
     private func drawPlayhead(ctx: GraphicsContext, size: CGSize, layout: Layout) {

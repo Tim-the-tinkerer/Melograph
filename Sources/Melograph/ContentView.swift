@@ -9,6 +9,7 @@ struct ContentView: View {
     @ObservedObject var engine: TranscriptionEngine
     @ObservedObject var recorder: Recorder
 
+    @Environment(\.undoManager) private var undoManager
     @State private var isDropTargeted = false
     @State private var heldPreview: UInt8?
 
@@ -36,6 +37,9 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .melographOpenPanel)) { _ in
             controller.openPanel()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .melographOpenXOR)) { _ in
+            controller.beginXORImport()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .melographOpenURL)) { note in
             if let url = note.object as? URL {
                 Task { await controller.load(url: url) }
@@ -53,6 +57,9 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .melographRecord)) { _ in
             controller.toggleRecord()
         }
+        .onChange(of: controller.editEpoch) { _ in
+            undoManager?.removeAllActions(withTarget: controller)
+        }
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 14)
@@ -69,12 +76,26 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Melograph")
                     .font(.title3.weight(.semibold))
-                Text("Audio → MIDI")
+                Text(controller.workspace == .xor ? "MIDI XOR interference" : "Audio → MIDI")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Picker("", selection: workspaceSelection) {
+                ForEach(MelographWorkspace.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 210)
+            .labelsHidden()
+            .help("Transcribe audio, or XOR two MIDI files into an interference voice")
             Spacer()
-            if recorder.isRecording {
+            if controller.workspace == .xor {
+                Text(controller.xorStatusLine)
+                    .font(.callout)
+                    .foregroundStyle(controller.xorError == nil ? Color.secondary : Color.red)
+                    .lineLimit(1)
+            } else if recorder.isRecording {
                 Label(controller.formatTime(recorder.elapsed), systemImage: "record.circle")
                     .foregroundStyle(.red)
                     .font(.headline)
@@ -90,21 +111,23 @@ struct ContentView: View {
             } label: {
                 Label("Open", systemImage: "folder")
             }
-            .disabled(controller.isBusy || recorder.isRecording)
+            .disabled(controller.workspace == .transcribe && (controller.isBusy || recorder.isRecording))
 
-            Button {
-                controller.toggleRecord()
-            } label: {
-                Label(recorder.isRecording ? "Stop" : "Record", systemImage: recorder.isRecording ? "stop.circle.fill" : "mic")
+            if controller.workspace == .transcribe {
+                Button {
+                    controller.toggleRecord()
+                } label: {
+                    Label(recorder.isRecording ? "Stop" : "Record", systemImage: recorder.isRecording ? "stop.circle.fill" : "mic")
+                }
+                .tint(recorder.isRecording ? .red : nil)
             }
-            .tint(recorder.isRecording ? .red : nil)
 
             Button {
                 controller.saveMIDI()
             } label: {
                 Label("Export MIDI", systemImage: "square.and.arrow.down")
             }
-            .disabled(controller.result == nil || controller.isBusy)
+            .disabled(controller.workspace == .xor ? controller.xorMix == nil : (controller.result == nil || controller.isBusy))
             .keyboardShortcut("s", modifiers: .command)
         }
         .padding(.horizontal, 18)
@@ -113,7 +136,9 @@ struct ContentView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let result = controller.result, !isDropTargeted {
+        if controller.workspace == .xor {
+            XORView(controller: controller, player: player, isTargeted: isDropTargeted)
+        } else if let result = controller.result, !isDropTargeted {
             resultView(result)
         } else {
             VStack(spacing: 16) {
@@ -135,11 +160,15 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(result.title)
                         .font(.headline)
-                    Text("\(result.noteCount) notes  ·  \(NoteNames.name(result.pitchMin))–\(NoteNames.name(result.pitchMax))  ·  \(controller.formatTime(result.duration))\(result.containsVideo ? "  ·  video" : "")")
+                    Text(transcriptionSummary(result))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Toggle("Edit notes", isOn: $controller.editingNotes)
+                    .toggleStyle(.checkbox)
+                    .disabled(controller.isBusy)
+                    .help("Click a note in the roll to leave it out of playback and the exported MIDI. ⌘Z puts it back. Changing sensitivity detects the notes again.")
                 if controller.phase == .transcribing {
                     ProgressView(value: engine.progress)
                         .frame(width: 140)
@@ -173,7 +202,11 @@ struct ContentView: View {
                 pitchMin: result.pitchMin,
                 pitchMax: result.pitchMax,
                 active: player.activePitches().union(heldPreview.map { [$0] } ?? []),
-                onSeek: { controller.seek(to: $0) }
+                editing: controller.editingNotes && !controller.isBusy,
+                onSeek: { controller.seek(to: $0) },
+                onRemove: { id in
+                    controller.removeTranscribedNote(id: id, undoManager: undoManager)
+                }
             )
             .frame(minHeight: 220)
 
@@ -211,18 +244,20 @@ struct ContentView: View {
 
     private var transportBar: some View {
         HStack(spacing: 10) {
-            Button {
-                controller.toggleOriginal()
-            } label: {
-                Label(
-                    controller.result?.containsVideo == true ? "Video" : "Original",
-                    systemImage: controller.originalPlaying
-                        ? "pause.fill"
-                        : (controller.result?.containsVideo == true ? "film" : "waveform")
-                )
+            if controller.workspace == .transcribe {
+                Button {
+                    controller.toggleOriginal()
+                } label: {
+                    Label(
+                        controller.result?.containsVideo == true ? "Video" : "Original",
+                        systemImage: controller.originalPlaying
+                            ? "pause.fill"
+                            : (controller.result?.containsVideo == true ? "film" : "waveform")
+                    )
+                }
+                .fixedSize()
+                .disabled(controller.result == nil)
             }
-            .fixedSize()
-            .disabled(controller.result == nil)
 
             Button {
                 controller.toggleMIDI()
@@ -230,7 +265,7 @@ struct ContentView: View {
                 Label(player.isPlaying ? "Pause MIDI" : "Play MIDI", systemImage: player.isPlaying ? "pause.fill" : "play.fill")
             }
             .fixedSize()
-            .disabled(controller.result == nil)
+            .disabled(!canPlay)
             .keyboardShortcut(.space, modifiers: [])
 
             Button {
@@ -238,14 +273,14 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "stop.fill")
             }
-            .disabled(controller.result == nil)
+            .disabled(!hasTimeline)
 
             HStack(spacing: 4) {
                 Text(controller.formatTime(player.currentTime))
                     .font(.system(.body, design: .monospaced))
                 Text("/")
                     .foregroundStyle(.tertiary)
-                Text(controller.formatTime(controller.result?.duration ?? 0))
+                Text(controller.formatTime(playheadDuration))
                     .font(.system(.body, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
@@ -254,12 +289,12 @@ struct ContentView: View {
             Slider(value: Binding(
                 get: { player.currentTime },
                 set: { controller.seek(to: $0) }
-            ), in: 0...max(0.01, controller.result?.duration ?? 1))
+            ), in: 0...max(0.01, playheadDuration))
 
             Toggle("Loop", isOn: $player.looping)
                 .toggleStyle(.checkbox)
                 .fixedSize()
-                .disabled(controller.result == nil)
+                .disabled(!hasTimeline)
 
             Image(systemName: "speaker.wave.2.fill")
                 .foregroundStyle(.secondary)
@@ -270,7 +305,67 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
     private var optionsBar: some View {
+        if controller.workspace == .xor {
+            xorOptions
+        } else {
+            transcriptionOptions
+        }
+    }
+
+    private var xorOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 18) {
+                labeled("Grid") {
+                    Picker("", selection: $controller.xorGrid) {
+                        ForEach(XORGrid.allCases) { grid in
+                            Text(grid.rawValue).tag(grid)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 220)
+                    .help(controller.xorGrid.detail)
+                }
+
+                labeled("Hear") {
+                    HStack(spacing: 10) {
+                        Toggle("A", isOn: $controller.hearA)
+                        Toggle("B", isOn: $controller.hearB)
+                        Toggle("Interference", isOn: $controller.hearInterference)
+                    }
+                    .toggleStyle(.checkbox)
+                    .help("Play the sources under the interference so it reads as a third voice")
+                }
+
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 18) {
+                labeled("Export") {
+                    Picker("", selection: $controller.xorExport) {
+                        ForEach(XORExportMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(minWidth: 130)
+                    .disabled(controller.xorMix == nil)
+                    .help(controller.xorExport.detail)
+                }
+
+                labeled("Instrument") {
+                    gmInstrumentPicker($controller.xorProgram)
+                        .frame(minWidth: 180)
+                        .disabled(controller.xorMix == nil)
+                        .help("Timbre of the interference voice. Theremin plays in the app. Exported MIDI uses Ocarina and adds (Theremin) to the track name.")
+                }
+
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private var transcriptionOptions: some View {
         HStack(spacing: 18) {
             labeled("Sensitivity") {
                 Picker("", selection: $controller.settings.preset) {
@@ -310,21 +405,10 @@ struct ContentView: View {
             }
 
             labeled("Instrument") {
-                Picker("", selection: $controller.settings.program) {
-                    ForEach(GMInstruments.favorites, id: \.self) { program in
-                        Text(GMInstruments.shortName(for: program)).tag(program)
-                    }
-                    Divider()
-                    ForEach(0..<GMInstruments.names.count, id: \.self) { i in
-                        if !GMInstruments.favorites.contains(UInt8(i)) {
-                            Text(GMInstruments.names[i]).tag(UInt8(i))
-                        }
-                    }
-                }
-                .pickerStyle(.menu)
-                .frame(minWidth: 196)
-                .disabled(controller.result == nil)
-                .help("MIDI instrument for preview and export. In 3 Parts + Unified it is used by every part; in Separated it is used by Melody.")
+                gmInstrumentPicker($controller.settings.program)
+                    .frame(minWidth: 196)
+                    .disabled(controller.result == nil)
+                    .help("MIDI instrument for preview and export. In 3 Parts + Unified it is used by every part; in Separated it is used by Melody. Theremin plays in the app. Exported MIDI uses Ocarina and adds (Theremin) to the track name.")
             }
 
             Spacer(minLength: 0)
@@ -338,6 +422,56 @@ struct ContentView: View {
             }
         }
         .padding(.bottom, controller.threePartRecommendation == nil ? 0 : 14)
+    }
+
+    private var workspaceSelection: Binding<MelographWorkspace> {
+        Binding(
+            get: { controller.workspace },
+            set: { controller.setWorkspace($0) }
+        )
+    }
+
+    private func transcriptionSummary(_ result: Transcription) -> String {
+        var line = "\(result.noteCount) notes  ·  \(NoteNames.name(result.pitchMin))–\(NoteNames.name(result.pitchMax))  ·  \(controller.formatTime(result.duration))"
+        if result.containsVideo { line += "  ·  video" }
+        if controller.editingNotes { line += "  ·  click a note to remove it" }
+        return line
+    }
+
+    private var hasTimeline: Bool {
+        if controller.workspace == .xor { return controller.xorMix != nil }
+        return controller.result != nil
+    }
+
+    private var canPlay: Bool {
+        if controller.workspace == .xor { return controller.xorCanPlay }
+        return controller.result != nil
+    }
+
+    private var playheadDuration: TimeInterval {
+        if controller.workspace == .xor { return controller.xorMix?.duration ?? 0 }
+        return controller.result?.duration ?? 0
+    }
+
+    private func gmInstrumentPicker(_ selection: Binding<UInt8>) -> some View {
+        Picker("", selection: selection) {
+            Section("Favorites") {
+                ForEach(GMInstruments.favorites, id: \.self) { program in
+                    Text(GMInstruments.shortName(for: program)).tag(program)
+                }
+            }
+            ForEach(GMInstruments.families) { family in
+                Section(family.name) {
+                    ForEach(family.menuPrograms, id: \.self) { program in
+                        Text(GMInstruments.name(for: program)).tag(program)
+                    }
+                }
+            }
+            Section("Additional") {
+                Text(GMInstruments.name(for: GMInstruments.theremin)).tag(GMInstruments.theremin)
+            }
+        }
+        .pickerStyle(.menu)
     }
 
     private func labeled<V: View>(_ title: String, @ViewBuilder content: () -> V) -> some View {
@@ -374,8 +508,9 @@ struct ContentView: View {
             }
         }
         group.notify(queue: .main) {
-            if let url = urls.first {
-                Task { await controller.load(url: url) }
+            let found = urls
+            Task { @MainActor in
+                controller.openFiles(found)
             }
         }
         return true

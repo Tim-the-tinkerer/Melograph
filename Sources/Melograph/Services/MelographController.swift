@@ -11,6 +11,19 @@ extension Notification.Name {
     static let melographTogglePlay = Notification.Name("melographTogglePlay")
     static let melographStop = Notification.Name("melographStop")
     static let melographRecord = Notification.Name("melographRecord")
+    static let melographOpenXOR = Notification.Name("melographOpenXOR")
+}
+
+enum MelographWorkspace: String, CaseIterable, Identifiable {
+    case transcribe = "Transcribe"
+    case xor = "XOR"
+
+    var id: String { rawValue }
+}
+
+enum XORSlot: Equatable {
+    case a
+    case b
 }
 
 @MainActor
@@ -42,11 +55,47 @@ final class MelographController: ObservableObject {
         }
     }
     @Published var result: Transcription?
+    /// When on, a click in the transcription roll removes that note.
+    @Published var editingNotes = false
+    /// Bumps when a new detection replaces the note list, so Undo cannot put old notes back.
+    @Published private(set) var editEpoch = 0
     @Published var originalPlaying = false
     @Published var originalPlayer: AVPlayer?
     @Published var progressText = "Loading model…"
+    @Published var workspace: MelographWorkspace = .transcribe
+    @Published var xorA: MIDISequence?
+    @Published var xorB: MIDISequence?
+    @Published var xorMix: XORMix?
+    @Published var xorError: String?
+    @Published var xorGrid: XORGrid = .sixteenth {
+        didSet {
+            guard oldValue != xorGrid else { return }
+            scheduleXORWork(recompute: true, restart: true)
+        }
+    }
+    @Published var xorExport: XORExportMode = .interference
+    /// Lead 2 (sawtooth). A distinct timbre so the interference reads as its own voice.
+    @Published var xorProgram: UInt8 = 81 {
+        didSet {
+            guard oldValue != xorProgram else { return }
+            scheduleXORWork(recompute: false, restart: false)
+        }
+    }
+    @Published var hearA = false {
+        didSet { guard oldValue != hearA else { return }; scheduleXORWork(recompute: false, restart: false) }
+    }
+    @Published var hearB = false {
+        didSet { guard oldValue != hearB else { return }; scheduleXORWork(recompute: false, restart: false) }
+    }
+    @Published var hearInterference = true {
+        didSet {
+            guard oldValue != hearInterference else { return }
+            scheduleXORWork(recompute: false, restart: false)
+        }
+    }
 
     private var originalTick: Timer?
+    private var xorTail: Task<Void, Never> = Task {}
     private var originalEndObserver: NSObjectProtocol?
     private var originalCopy: URL?
     private var lastWAV: Data?
@@ -116,6 +165,10 @@ final class MelographController: ObservableObject {
     }
 
     func openPanel() {
+        if workspace == .xor {
+            presentMIDIPanel(replacing: nil, allowPair: true)
+            return
+        }
         let panel = NSOpenPanel()
         panel.title = "Open Audio or Video"
         panel.allowsMultipleSelection = false
@@ -137,8 +190,16 @@ final class MelographController: ObservableObject {
     }
 
     func load(url: URL) async {
+        if Self.isMIDIFile(url) {
+            appendXOR(items: [(url, nil)])
+            return
+        }
+        if workspace != .transcribe {
+            workspace = .transcribe
+        }
         midiPlayer.stop()
         stopOriginal()
+        editEpoch += 1
         phase = .loading
         progressText = AudioLoader.looksLikeVideo(url) ? "Reading video…" : "Reading audio…"
         result = nil
@@ -187,6 +248,7 @@ final class MelographController: ObservableObject {
     func redecode() async {
         guard lastWAV != nil, lastAudio != nil else { return }
         midiPlayer.stop()
+        editEpoch += 1
         phase = .transcribing
         progressText = "Updating notes…"
         do {
@@ -250,28 +312,37 @@ final class MelographController: ObservableObject {
 
     func seek(to time: TimeInterval) {
         midiPlayer.seek(to: time)
-        seekOriginal(to: time)
+        if workspace == .transcribe {
+            seekOriginal(to: time)
+        }
     }
 
     func saveMIDI() {
+        if workspace == .xor {
+            saveXOR()
+            return
+        }
         guard let result else { return }
+        let mode = settings.exportMode
+        let style = settings.threePartStyle
+        let program = settings.program
         let panel = NSSavePanel()
         panel.title = "Export MIDI"
-        panel.nameFieldStringValue = "\(result.title).mid"
+        panel.nameFieldStringValue = transcriptionExportName(title: result.title, mode: mode, style: style)
         panel.allowedContentTypes = [UTType.midi ?? UTType(filenameExtension: "mid") ?? .data]
         panel.canCreateDirectories = true
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             do {
                 let data: Data
-                switch self.settings.exportMode {
+                switch mode {
                 case .singleTrack:
                     data = result.midiData
                 case .separated:
                     data = MIDIWriter.multitrackData(
                         notes: result.notes,
-                        melodyProgram: self.settings.program,
-                        style: self.settings.threePartStyle,
+                        melodyProgram: program,
+                        style: style,
                         title: result.title
                     )
                 }
@@ -295,6 +366,7 @@ final class MelographController: ObservableObject {
     }
 
     private func configureMIDIPlayback(_ transcription: Transcription) {
+        guard workspace == .transcribe else { return }
         midiPlayer.load(
             notes: transcription.notes,
             duration: transcription.duration,
@@ -302,6 +374,40 @@ final class MelographController: ObservableObject {
             mode: settings.exportMode,
             threePartStyle: settings.threePartStyle
         )
+    }
+
+    func removeTranscribedNote(id: Int, undoManager: UndoManager?) {
+        guard workspace == .transcribe, var current = result else { return }
+        guard let index = current.notes.firstIndex(where: { $0.id == id }) else { return }
+        let removed = current.notes.remove(at: index)
+        storeNotes(current.notes, in: &current)
+        undoManager?.registerUndo(withTarget: self) { controller in
+            controller.restoreTranscribedNote(removed, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Remove Note")
+    }
+
+    func restoreTranscribedNote(_ note: NoteEvent, undoManager: UndoManager?) {
+        guard workspace == .transcribe, var current = result else { return }
+        guard !current.notes.contains(where: { $0.id == note.id }) else { return }
+        current.notes.append(note)
+        current.notes.sort { lhs, rhs in
+            if lhs.start != rhs.start { return lhs.start < rhs.start }
+            return lhs.pitch < rhs.pitch
+        }
+        storeNotes(current.notes, in: &current)
+        undoManager?.registerUndo(withTarget: self) { controller in
+            controller.removeTranscribedNote(id: note.id, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Remove Note")
+    }
+
+    private func storeNotes(_ notes: [NoteEvent], in current: inout Transcription) {
+        current.notes = notes
+        current.program = settings.program
+        current.midiData = MIDIWriter.data(notes: notes, program: settings.program, title: current.title)
+        result = current
+        midiPlayer.replaceNotes(notes, duration: current.duration)
     }
 
     private func applyNotes(_ notes: [NoteEvent], duration: TimeInterval, backend: String) {
@@ -378,6 +484,288 @@ final class MelographController: ObservableObject {
     private func stopOriginalTick() {
         originalTick?.invalidate()
         originalTick = nil
+    }
+
+    func setWorkspace(_ next: MelographWorkspace) {
+        guard workspace != next else { return }
+        if recorder.isRecording {
+            recorder.cancel()
+        }
+        stopAll()
+        workspace = next
+        switch next {
+        case .transcribe:
+            if let result {
+                configureMIDIPlayback(result)
+            }
+        case .xor:
+            refreshXORPlayback(restart: true)
+        }
+    }
+
+    func beginXORImport() {
+        if workspace != .xor {
+            setWorkspace(.xor)
+        }
+        presentMIDIPanel(replacing: nil, allowPair: true)
+    }
+
+    func presentMIDIPanel(replacing slot: XORSlot?, allowPair: Bool) {
+        let panel = NSOpenPanel()
+        panel.title = allowPair ? "XOR Two MIDI Files" : (slot == .b ? "Choose Voice B" : "Choose Voice A")
+        panel.prompt = "Choose"
+        panel.allowsMultipleSelection = allowPair
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = Self.midiTypes
+        panel.allowsOtherFileTypes = true
+        panel.begin { [weak self] response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            Task { @MainActor in
+                guard let self else { return }
+                if allowPair, urls.count >= 2 {
+                    self.appendXOR(items: [(urls[0], .a), (urls[1], .b)])
+                } else if let url = urls.first {
+                    self.appendXOR(items: [(url, slot)])
+                }
+            }
+        }
+    }
+
+    func openFiles(_ urls: [URL]) {
+        let midis = urls.filter(Self.isMIDIFile)
+        let others = urls.filter { !Self.isMIDIFile($0) }
+        if !midis.isEmpty && others.isEmpty {
+            if midis.count >= 2 {
+                appendXOR(items: [(midis[0], .a), (midis[1], .b)])
+            } else {
+                appendXOR(items: [(midis[0], nil)])
+            }
+            return
+        }
+        if let url = others.first ?? urls.first {
+            Task { await load(url: url) }
+        }
+    }
+
+    func clearXOR(_ slot: XORSlot) {
+        stopAll()
+        switch slot {
+        case .a: xorA = nil
+        case .b: xorB = nil
+        }
+        xorError = nil
+        recomputeXOR(restart: true)
+    }
+
+    var xorStatusLine: String {
+        if let xorError { return xorError }
+        if let mix = xorMix {
+            if mix.notes.isEmpty {
+                return "Interference is silent. The two grids match."
+            }
+            return "\(mix.notes.count) interference notes · \(formatTime(mix.duration))"
+        }
+        if xorA == nil && xorB == nil {
+            return "Drop two MIDI files"
+        }
+        return "Choose a second MIDI file"
+    }
+
+    var xorCanPlay: Bool {
+        if hearInterference, let mix = xorMix, !mix.notes.isEmpty { return true }
+        if hearA, let notes = xorA?.notes, !notes.isEmpty { return true }
+        if hearB, let notes = xorB?.notes, !notes.isEmpty { return true }
+        return false
+    }
+
+    static func isMIDIFile(_ url: URL) -> Bool {
+        switch url.pathExtension.lowercased() {
+        case "mid", "midi", "kar": return true
+        default: return false
+        }
+    }
+
+    static var midiTypes: [UTType] {
+        if let midi = UTType.midi { return [midi] }
+        return [.data]
+    }
+
+    func appendXOR(items: [(URL, XORSlot?)]) {
+        guard !items.isEmpty else { return }
+        if recorder.isRecording {
+            recorder.cancel()
+        }
+        stopAll()
+        if workspace != .xor {
+            workspace = .xor
+        }
+        for (index, item) in items.enumerated() {
+            let previous = xorTail
+            let url = item.0
+            let slot = item.1
+            let recompute = index == items.count - 1
+            xorTail = Task { @MainActor in
+                await previous.value
+                await self.readXOR(url, slot: slot, recompute: recompute)
+            }
+        }
+    }
+
+    private func readXOR(_ url: URL, slot: XORSlot?, recompute: Bool) async {
+        var readError: String?
+        do {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let data = try Data(contentsOf: url)
+            let title = url.deletingPathExtension().lastPathComponent
+            let sequence = try MIDIReader.read(data: data, title: title)
+            let target: XORSlot
+            if let slot {
+                target = slot
+            } else if xorA == nil {
+                target = .a
+            } else {
+                target = .b
+            }
+            switch target {
+            case .a: xorA = sequence
+            case .b: xorB = sequence
+            }
+            xorError = nil
+        } catch {
+            readError = error.localizedDescription
+        }
+        if recompute {
+            recomputeXOR(restart: true)
+        }
+        if let readError {
+            xorError = readError
+        }
+    }
+
+    /// UI bindings update published state. Defer playback so that work is not nested inside the update.
+    private func scheduleXORWork(recompute: Bool, restart: Bool) {
+        Task { @MainActor in
+            if recompute {
+                self.recomputeXOR(restart: restart)
+            } else {
+                self.refreshXORPlayback(restart: restart)
+            }
+        }
+    }
+
+    private func recomputeXOR(restart: Bool) {
+        guard let a = xorA, let b = xorB else {
+            xorMix = nil
+            if workspace == .xor {
+                midiPlayer.load(voices: [], duration: 0)
+            }
+            return
+        }
+        do {
+            xorMix = try NoteVelocityXOR.interfere(a: a, b: b, grid: xorGrid)
+            xorError = nil
+            refreshXORPlayback(restart: restart)
+        } catch {
+            xorMix = nil
+            xorError = error.localizedDescription
+            if workspace == .xor {
+                midiPlayer.load(voices: [], duration: 0)
+            }
+        }
+    }
+
+    private func refreshXORPlayback(restart: Bool) {
+        guard workspace == .xor else { return }
+        guard let mix = xorMix, let a = xorA, let b = xorB else {
+            midiPlayer.load(voices: [], duration: 0)
+            return
+        }
+        let voices = [
+            AuditionVoice(notes: a.notes, channel: 0, program: a.auditionProgram(fallback: 0), enabled: hearA),
+            AuditionVoice(notes: b.notes, channel: 1, program: b.auditionProgram(fallback: 48), enabled: hearB),
+            AuditionVoice(notes: mix.notes, channel: 2, program: xorProgram, enabled: hearInterference),
+        ]
+        if restart || !midiPlayer.usesVoices {
+            midiPlayer.load(voices: voices, duration: mix.duration)
+        } else {
+            midiPlayer.updateAudition(voices: voices, duration: mix.duration)
+        }
+    }
+
+    private func saveXOR() {
+        guard let a = xorA, let b = xorB, xorMix != nil else { return }
+        let mode = xorExport
+        let panel = NSSavePanel()
+        panel.title = "Export Interference"
+        panel.nameFieldStringValue = xorExportName(a: a, b: b, mode: mode)
+        panel.allowedContentTypes = Self.midiTypes
+        panel.canCreateDirectories = true
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                guard let self, let mix = self.xorMix, let voiceA = self.xorA, let voiceB = self.xorB else { return }
+                do {
+                    let data = self.xorMIDIData(
+                        mix: mix,
+                        a: voiceA,
+                        b: voiceB,
+                        mode: mode,
+                        program: self.xorProgram
+                    )
+                    try data.write(to: url)
+                } catch {
+                    self.xorError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func transcriptionExportName(title: String, mode: MIDIExportMode, style: ThreePartStyle) -> String {
+        let base = safeFileName(title)
+        switch mode {
+        case .singleTrack:
+            return "\(base) Single Track.mid"
+        case .separated:
+            return "\(base) 3 Parts \(style.rawValue).mid"
+        }
+    }
+
+    private func xorExportName(a: MIDISequence, b: MIDISequence, mode: XORExportMode) -> String {
+        "\(safeFileName(a.title))-XOR-\(safeFileName(b.title)) \(mode.rawValue).mid"
+    }
+
+    private func xorMIDIData(
+        mix: XORMix,
+        a: MIDISequence,
+        b: MIDISequence,
+        mode: XORExportMode,
+        program: UInt8
+    ) -> Data {
+        switch mode {
+        case .interference:
+            return MIDIWriter.data(notes: mix.notes, bpm: mix.bpm, program: program, title: "Interference")
+        case .trio:
+            return MIDIWriter.layeredData(
+                voices: [
+                    (title: "Voice A", notes: a.notes, channel: 0, program: a.auditionProgram(fallback: 0)),
+                    (title: "Voice B", notes: b.notes, channel: 1, program: b.auditionProgram(fallback: 48)),
+                    (title: "Interference", notes: mix.notes, channel: 2, program: program),
+                ],
+                bpm: mix.bpm,
+                title: "\(a.title) XOR \(b.title)"
+            )
+        }
+    }
+
+    private func safeFileName(_ name: String) -> String {
+        let cleaned = name
+            .components(separatedBy: CharacterSet(charactersIn: "/:\\"))
+            .joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "MIDI" : cleaned
     }
 
     var threePartRecommendation: String? {

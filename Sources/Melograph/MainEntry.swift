@@ -4,6 +4,9 @@ import SwiftUI
 @main
 struct MainEntry {
     static func main() {
+        if CommandLine.arguments.contains("--xor-self-test") {
+            exit(XORSelfTest.run())
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate.shared
         app.delegate = delegate
@@ -120,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch (short, build) {
         case let (s?, b?): versionLine = "Version \(s) (\(b))"
         case let (s?, nil): versionLine = "Version \(s)"
-        default: versionLine = "Version 1.1.0"
+        default: versionLine = "Version 1.5.0"
         }
         let options: [NSApplication.AboutPanelOptionKey: Any] = [
             .applicationName: "Melograph",
@@ -128,12 +131,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .applicationVersion: versionLine,
             .credits: NSAttributedString(
                 string: """
-                Convert any audio file — or a microphone recording — into a Standard MIDI file.
+                Convert any audio file — or a microphone recording — into a Standard MIDI file. \
+                Or XOR two MIDI files into a glitchy third voice.
 
                 Drop in a vocal, guitar, piano, or other single-instrument recording — \
                 or a video, and Melograph will transcribe the soundtrack. \
                 Notes are detected with Spotify’s Basic Pitch model; you can preview, play, \
                 and export the MIDI.
+
+                XOR lines two MIDI files up from the start, samples their note velocities, \
+                and keeps the bitwise difference as an interference sequence.
 
                 Transcription model: Basic Pitch (Apache 2.0) by Spotify’s Audio Intelligence Lab.
                 Playback uses the macOS General MIDI DLS synth.
@@ -149,6 +156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openDocument(_ sender: Any?) {
         NotificationCenter.default.post(name: .melographOpenPanel, object: nil)
+    }
+
+    @objc private func openXOR(_ sender: Any?) {
+        NotificationCenter.default.post(name: .melographOpenXOR, object: nil)
     }
 
     @objc private func saveDocument(_ sender: Any?) {
@@ -192,6 +203,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fileMenu = NSMenu(title: "File")
         fileMenuItem.submenu = fileMenu
         fileMenu.addItem(withTitle: "Open…", action: #selector(openDocument(_:)), keyEquivalent: "o")
+        let xorItem = fileMenu.addItem(
+            withTitle: "XOR Two MIDI Files…",
+            action: #selector(openXOR(_:)),
+            keyEquivalent: "o"
+        )
+        xorItem.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "Export MIDI…", action: #selector(saveDocument(_:)), keyEquivalent: "s")
         fileMenu.addItem(NSMenuItem.separator())
         fileMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
