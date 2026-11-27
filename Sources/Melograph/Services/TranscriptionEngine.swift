@@ -15,6 +15,8 @@ final class TranscriptionEngine: NSObject, ObservableObject {
     private var readyWaiters: [CheckedContinuation<Void, Error>] = []
     private var jobWaiters: [CheckedContinuation<[String: Any], Error>] = []
     private var generation = 0
+    private var recoveringFromCrash = false
+    private var terminationTimes: [Date] = []
 
     private override init() {
         super.init()
@@ -62,7 +64,7 @@ final class TranscriptionEngine: NSObject, ObservableObject {
         guard let source = WorkerScheme.fileURL(for: "index.html")?.deletingLastPathComponent() else {
             throw MelographError.engineUnavailable
         }
-        for name in ["index.html", "worker.js"] {
+        for name in ["index.html", "worker.js", "infer-worker.js"] {
             let from = source.appendingPathComponent(name)
             let to = root.appendingPathComponent(name)
             if fm.fileExists(atPath: to.path) { try fm.removeItem(at: to) }
@@ -73,6 +75,12 @@ final class TranscriptionEngine: NSObject, ObservableObject {
             let to = root.appendingPathComponent("model").appendingPathComponent(name)
             if fm.fileExists(atPath: to.path) { try fm.removeItem(at: to) }
             try fm.copyItem(at: from, to: to)
+        }
+        let wasmFrom = source.appendingPathComponent("wasm", isDirectory: true)
+        if fm.fileExists(atPath: wasmFrom.path) {
+            let wasmTo = root.appendingPathComponent("wasm", isDirectory: true)
+            if fm.fileExists(atPath: wasmTo.path) { try fm.removeItem(at: wasmTo) }
+            try fm.copyItem(at: wasmFrom, to: wasmTo)
         }
         workerRoot = root
         return root
@@ -91,8 +99,8 @@ final class TranscriptionEngine: NSObject, ObservableObject {
 
         generation += 1
         let token = generation
-        progress = redecodeOnly ? 0.85 : 0
         if !redecodeOnly {
+            progress = 0
             scheme.wavData = wav
             if let root = workerRoot {
                 try wav.write(to: root.appendingPathComponent("input.wav"))
@@ -111,8 +119,12 @@ final class TranscriptionEngine: NSObject, ObservableObject {
             failStaleJobs()
             jobWaiters.append(cont)
             webView.evaluateJavaScript(script) { _, error in
-                if let error {
-                    Task { @MainActor in
+                guard let error else { return }
+                Task { @MainActor in
+                    guard token == self.generation else { return }
+                    if self.isWebProcessDeath(error) {
+                        self.webProcessDied()
+                    } else if !self.jobWaiters.isEmpty {
                         self.failJobs(error)
                     }
                 }
@@ -165,6 +177,37 @@ final class TranscriptionEngine: NSObject, ObservableObject {
         leftover.forEach { $0.resume(throwing: error) }
     }
 
+    private func isWebProcessDeath(_ error: Error) -> Bool {
+        if let wk = error as? WKError, wk.code == .webContentProcessTerminated {
+            return true
+        }
+        let ns = error as NSError
+        if ns.domain == WKError.errorDomain && ns.code == WKError.Code.webContentProcessTerminated.rawValue {
+            return true
+        }
+        let text = ns.localizedDescription.lowercased()
+        return text.contains("web content process") || text.contains("process terminated")
+    }
+
+    /// WebKit killed the page (the 8 GB web-process limit) and would otherwise
+    /// reload it without telling the Swift continuation, which left the bar stuck.
+    private func webProcessDied() {
+        guard !recoveringFromCrash else { return }
+        recoveringFromCrash = true
+        WorkerScheme.appendLog("web content process terminated")
+        let now = Date()
+        terminationTimes = terminationTimes.filter { now.timeIntervalSince($0) < 8 }
+        terminationTimes.append(now)
+        isReady = false
+        let error = MelographError.transcriptionFailed("Transcription ran out of memory. Open the file again.")
+        failJobs(error)
+        let waiters = readyWaiters
+        readyWaiters.removeAll()
+        waiters.forEach { $0.resume(throwing: error) }
+        guard terminationTimes.count < 3, let webView else { return }
+        webView.load(URLRequest(url: URL(string: "melograph://worker/index.html")!))
+    }
+
     private func number(_ value: Any?, fallback: Double = 0) -> Double {
         if let d = value as? Double { return d }
         if let i = value as? Int { return Double(i) }
@@ -182,6 +225,10 @@ extension TranscriptionEngine: WKNavigationDelegate {
         failReady(error)
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webProcessDied()
+    }
+
     private func failReady(_ error: Error) {
         guard !isReady else { return }
         let waiters = readyWaiters
@@ -194,6 +241,7 @@ extension TranscriptionEngine: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         switch message.name {
         case "ready":
+            recoveringFromCrash = false
             isReady = true
             if let body = message.body as? [String: Any], let name = body["backend"] as? String {
                 backend = name
@@ -204,7 +252,7 @@ extension TranscriptionEngine: WKScriptMessageHandler {
         case "progress":
             if let body = message.body as? [String: Any] {
                 let value = number(body["percent"])
-                progress = min(0.95, max(0, value))
+                progress = min(1, max(0, value))
             }
         case "result":
             if let body = message.body as? [String: Any] {
@@ -355,6 +403,7 @@ final class WorkerScheme: NSObject, WKURLSchemeHandler {
         case "js": return "text/javascript"
         case "json": return "application/json"
         case "bin": return "application/octet-stream"
+        case "wasm": return "application/wasm"
         case "wav": return "audio/wav"
         case "css": return "text/css"
         default: return "application/octet-stream"

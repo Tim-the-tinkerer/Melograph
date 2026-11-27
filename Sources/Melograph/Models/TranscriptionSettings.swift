@@ -72,6 +72,9 @@ enum SensitivityPreset: String, CaseIterable, Identifiable {
 
 struct TranscriptionSettings: Equatable {
     var preset: SensitivityPreset = .balanced
+    var scale: PitchScale = .chromatic
+    /// Pitch class of the tonic, 0 is C. Chromatic ignores it.
+    var root: Int = 0
     var program: UInt8 = 0
     var exportMode: MIDIExportMode = .separated
     var threePartStyle: ThreePartStyle = .unified

@@ -459,8 +459,15 @@ final class MIDIPlayer: ObservableObject {
             return
         }
         guard let au = synthAU else { return }
-        MusicDeviceMIDIEvent(au, UInt32(0x80 | item.channel), UInt32(item.note.pitch), 0, 0)
         sounding.remove(item.note.id)
+        // A scale can land two notes on one pitch. Hold the key until the last of them ends.
+        let stillHeld = playbackNotes.contains { other in
+            other.channel == item.channel
+                && other.note.pitch == item.note.pitch
+                && sounding.contains(other.note.id)
+        }
+        if stillHeld { return }
+        MusicDeviceMIDIEvent(au, UInt32(0x80 | item.channel), UInt32(item.note.pitch), 0, 0)
     }
 
     private func allSoundOff() {

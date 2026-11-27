@@ -5,7 +5,13 @@ import SwiftUI
 struct MainEntry {
     static func main() {
         if CommandLine.arguments.contains("--xor-self-test") {
-            exit(XORSelfTest.run())
+            let xor = XORSelfTest.run()
+            let scale = ScaleSelfTest.run()
+            exit(xor != 0 ? xor : scale)
+        }
+        if CommandLine.arguments.contains("--transcribe-self-test") {
+            TranscriptionSelfTest.run()
+            return
         }
         let app = NSApplication.shared
         let delegate = AppDelegate.shared
@@ -123,7 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch (short, build) {
         case let (s?, b?): versionLine = "Version \(s) (\(b))"
         case let (s?, nil): versionLine = "Version \(s)"
-        default: versionLine = "Version 1.5.0"
+        default: versionLine = "Version 1.7.0"
         }
         let options: [NSApplication.AboutPanelOptionKey: Any] = [
             .applicationName: "Melograph",
@@ -137,7 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Drop in a vocal, guitar, piano, or other single-instrument recording — \
                 or a video, and Melograph will transcribe the soundtrack. \
                 Notes are detected with Spotify’s Basic Pitch model; you can preview, play, \
-                and export the MIDI.
+                and export the MIDI. A scale can snap those pitches onto major, minor, \
+                pentatonic, blues, or whole tone. Chromatic leaves them as detected.
 
                 XOR lines two MIDI files up from the start, samples their note velocities, \
                 and keeps the bitwise difference as an interference sequence.

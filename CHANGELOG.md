@@ -5,6 +5,26 @@ All notable changes to **Melograph** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] - 2026-11-27
+
+### Changed
+
+- Transcription runs Basic Pitch on the TensorFlow.js WASM backend, with up to four workers at a time. Each worker is replaced after a batch so a long file does not keep growing the web process.
+
+### Fixed
+
+- Note decoding no longer stalls the last part of the progress bar. The model’s pitch-contour output is not copied or assembled, and notes are decoded from the flat frame and onset activations.
+- Switching Strict, Balanced, or Sensitive re-decodes those saved activations instead of looking like a second transcription stuck near the end of the bar.
+- A long transcription could make WebKit kill the page and leave the progress bar stuck. Workers are replaced after each batch. On this Mac a 6.4 minute clip finished in 93s, and the web process stayed under 1.9 GB. If the page is still killed, the app reports that it ran out of memory instead of waiting.
+
+## [1.6.0] - 2026-11-24
+
+### Added
+
+- **Scale** and **Root** on a transcription. The scales match Glyphone: Chromatic, Major, Minor, Pentatonic, Blues, and Whole tone. Chromatic keeps the detected pitches. Any other scale snaps each note to the nearest scale tone, and a tie snaps down. Switching back to Chromatic restores the detection.
+- The piano roll and keyboard dim the pitches outside the selected scale.
+- A snapped export adds the scale to the suggested file name, such as `Song 3 Parts Unified C Major.mid`.
+
 ## [1.5.0] - 2026-10-03
 
 ### Added

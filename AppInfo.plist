@@ -19,11 +19,11 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.5.0</string>
+    <string>1.7.0</string>
     <key>CFBundleVersion</key>
-    <string>14</string>
+    <string>16</string>
     <key>CFBundleGetInfoString</key>
-    <string>Melograph 1.5.0</string>
+    <string>Melograph 1.7.0</string>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026. All rights reserved.</string>
     <key>LSMinimumSystemVersion</key>

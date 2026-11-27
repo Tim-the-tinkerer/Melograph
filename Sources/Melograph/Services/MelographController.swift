@@ -49,6 +49,10 @@ final class MelographController: ObservableObject {
                 configureMIDIPlayback(result)
             } else if oldValue.threePartStyle != settings.threePartStyle, let result {
                 configureMIDIPlayback(result)
+            } else if oldValue.scale != settings.scale
+                || (settings.scale != .chromatic && oldValue.root != settings.root),
+                result != nil {
+                applyScale()
             } else if oldValue.preset != settings.preset, result != nil {
                 Task { await redecode() }
             }
@@ -62,6 +66,8 @@ final class MelographController: ObservableObject {
     @Published var originalPlaying = false
     @Published var originalPlayer: AVPlayer?
     @Published var progressText = "Loading model…"
+    /// Sensitivity changes re-decode saved activations. That is not a second transcription.
+    @Published var isUpdatingNotes = false
     @Published var workspace: MelographWorkspace = .transcribe
     @Published var xorA: MIDISequence?
     @Published var xorB: MIDISequence?
@@ -100,6 +106,8 @@ final class MelographController: ObservableObject {
     private var originalCopy: URL?
     private var lastWAV: Data?
     private var lastAudio: LoadedAudio?
+    /// Pitches as Basic Pitch detected them. The scale is applied on top of this list.
+    private var detectedNotes: [NoteEvent] = []
 
     var isBusy: Bool {
         switch phase {
@@ -115,7 +123,11 @@ final class MelographController: ObservableObject {
         case .loading:
             return progressText.isEmpty ? "Reading audio…" : progressText
         case .transcribing:
+            if isUpdatingNotes { return "Updating notes…" }
             let pct = Int((engine.progress * 100).rounded())
+            if engine.backend.contains("cores") {
+                return "Transcribing… \(pct)% · \(engine.backend)"
+            }
             return "Transcribing… \(pct)%"
         case .ready:
             guard let result else { return "Ready" }
@@ -200,8 +212,10 @@ final class MelographController: ObservableObject {
         midiPlayer.stop()
         stopOriginal()
         editEpoch += 1
+        isUpdatingNotes = false
         phase = .loading
         progressText = AudioLoader.looksLikeVideo(url) ? "Reading video…" : "Reading audio…"
+        detectedNotes = []
         result = nil
 
         do {
@@ -218,17 +232,20 @@ final class MelographController: ObservableObject {
             progressText = "Detecting notes…"
             try await engine.waitUntilReady()
             let output = try await engine.transcribe(wav: wav, settings: settings, redecodeOnly: false)
+            let title = url.deletingPathExtension().lastPathComponent
+            detectedNotes = output.notes
+            let audible = settings.scale.applied(to: output.notes, root: settings.root)
             let midi = MIDIWriter.data(
-                notes: output.notes,
+                notes: audible,
                 program: settings.program,
-                title: url.deletingPathExtension().lastPathComponent
+                title: title
             )
             let transcription = Transcription(
-                title: url.deletingPathExtension().lastPathComponent,
+                title: title,
                 sourceURL: url,
                 originalAudioURL: copy,
                 duration: max(audio.duration, output.duration),
-                notes: output.notes,
+                notes: audible,
                 samples: audio.samples,
                 sampleRate: audio.sampleRate,
                 backend: output.backend,
@@ -249,8 +266,10 @@ final class MelographController: ObservableObject {
         guard lastWAV != nil, lastAudio != nil else { return }
         midiPlayer.stop()
         editEpoch += 1
+        isUpdatingNotes = true
         phase = .transcribing
         progressText = "Updating notes…"
+        defer { isUpdatingNotes = false }
         do {
             let output = try await engine.transcribe(wav: lastWAV!, settings: settings, redecodeOnly: true)
             applyNotes(output.notes, duration: output.duration, backend: output.backend)
@@ -328,7 +347,13 @@ final class MelographController: ObservableObject {
         let program = settings.program
         let panel = NSSavePanel()
         panel.title = "Export MIDI"
-        panel.nameFieldStringValue = transcriptionExportName(title: result.title, mode: mode, style: style)
+        panel.nameFieldStringValue = transcriptionExportName(
+            title: result.title,
+            mode: mode,
+            style: style,
+            scale: settings.scale,
+            root: settings.root
+        )
         panel.allowedContentTypes = [UTType.midi ?? UTType(filenameExtension: "mid") ?? .data]
         panel.canCreateDirectories = true
         panel.begin { response in
@@ -378,9 +403,9 @@ final class MelographController: ObservableObject {
 
     func removeTranscribedNote(id: Int, undoManager: UndoManager?) {
         guard workspace == .transcribe, var current = result else { return }
-        guard let index = current.notes.firstIndex(where: { $0.id == id }) else { return }
-        let removed = current.notes.remove(at: index)
-        storeNotes(current.notes, in: &current)
+        guard let index = detectedNotes.firstIndex(where: { $0.id == id }) else { return }
+        let removed = detectedNotes.remove(at: index)
+        storeNotes(detectedNotes, in: &current)
         undoManager?.registerUndo(withTarget: self) { controller in
             controller.restoreTranscribedNote(removed, undoManager: undoManager)
         }
@@ -389,13 +414,13 @@ final class MelographController: ObservableObject {
 
     func restoreTranscribedNote(_ note: NoteEvent, undoManager: UndoManager?) {
         guard workspace == .transcribe, var current = result else { return }
-        guard !current.notes.contains(where: { $0.id == note.id }) else { return }
-        current.notes.append(note)
-        current.notes.sort { lhs, rhs in
+        guard !detectedNotes.contains(where: { $0.id == note.id }) else { return }
+        detectedNotes.append(note)
+        detectedNotes.sort { lhs, rhs in
             if lhs.start != rhs.start { return lhs.start < rhs.start }
             return lhs.pitch < rhs.pitch
         }
-        storeNotes(current.notes, in: &current)
+        storeNotes(detectedNotes, in: &current)
         undoManager?.registerUndo(withTarget: self) { controller in
             controller.removeTranscribedNote(id: note.id, undoManager: undoManager)
         }
@@ -403,22 +428,34 @@ final class MelographController: ObservableObject {
     }
 
     private func storeNotes(_ notes: [NoteEvent], in current: inout Transcription) {
-        current.notes = notes
-        current.program = settings.program
-        current.midiData = MIDIWriter.data(notes: notes, program: settings.program, title: current.title)
+        assignAudibleNotes(notes, to: &current)
         result = current
-        midiPlayer.replaceNotes(notes, duration: current.duration)
+        midiPlayer.replaceNotes(current.notes, duration: current.duration)
     }
 
     private func applyNotes(_ notes: [NoteEvent], duration: TimeInterval, backend: String) {
         guard var current = result, let audio = lastAudio else { return }
-        current.notes = notes
         current.duration = max(audio.duration, duration)
         current.backend = backend
-        current.program = settings.program
-        current.midiData = MIDIWriter.data(notes: notes, program: settings.program, title: current.title)
+        assignAudibleNotes(notes, to: &current)
         result = current
         configureMIDIPlayback(current)
+    }
+
+    /// Keeps the detected pitches, then shows, plays, and exports the scale-snapped notes.
+    private func applyScale() {
+        guard workspace == .transcribe, var current = result else { return }
+        assignAudibleNotes(detectedNotes, to: &current)
+        result = current
+        midiPlayer.replaceNotes(current.notes, duration: current.duration)
+    }
+
+    private func assignAudibleNotes(_ raw: [NoteEvent], to current: inout Transcription) {
+        detectedNotes = raw
+        let audible = settings.scale.applied(to: raw, root: settings.root)
+        current.notes = audible
+        current.program = settings.program
+        current.midiData = MIDIWriter.data(notes: audible, program: settings.program, title: current.title)
     }
 
     private func copyToTemp(_ url: URL) throws -> URL {
@@ -723,14 +760,23 @@ final class MelographController: ObservableObject {
         }
     }
 
-    private func transcriptionExportName(title: String, mode: MIDIExportMode, style: ThreePartStyle) -> String {
+    private func transcriptionExportName(
+        title: String,
+        mode: MIDIExportMode,
+        style: ThreePartStyle,
+        scale: PitchScale,
+        root: Int
+    ) -> String {
         let base = safeFileName(title)
+        let modeName: String
         switch mode {
         case .singleTrack:
-            return "\(base) Single Track.mid"
+            modeName = "Single Track"
         case .separated:
-            return "\(base) 3 Parts \(style.rawValue).mid"
+            modeName = "3 Parts \(style.rawValue)"
         }
+        guard scale != .chromatic else { return "\(base) \(modeName).mid" }
+        return "\(base) \(modeName) \(scale.selectionLabel(root: root)).mid"
     }
 
     private func xorExportName(a: MIDISequence, b: MIDISequence, mode: XORExportMode) -> String {

@@ -34,8 +34,10 @@ if [[ ! -x "${BIN}" ]]; then
     exit 1
 fi
 
-echo "XOR self-test..."
+echo "Self-test..."
 "${BIN}" --xor-self-test
+echo "Transcription self-test..."
+"${BIN}" --transcribe-self-test
 
 echo "Assembling ${APP}..."
 rm -rf "${APP}"

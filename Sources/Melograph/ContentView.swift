@@ -169,7 +169,7 @@ struct ContentView: View {
                     .toggleStyle(.checkbox)
                     .disabled(controller.isBusy)
                     .help("Click a note in the roll to leave it out of playback and the exported MIDI. ⌘Z puts it back. Changing sensitivity detects the notes again.")
-                if controller.phase == .transcribing {
+                if controller.phase == .transcribing && !controller.isUpdatingNotes {
                     ProgressView(value: engine.progress)
                         .frame(width: 140)
                 }
@@ -202,6 +202,7 @@ struct ContentView: View {
                 pitchMin: result.pitchMin,
                 pitchMax: result.pitchMax,
                 active: player.activePitches().union(heldPreview.map { [$0] } ?? []),
+                scaleClasses: scaleClasses,
                 editing: controller.editingNotes && !controller.isBusy,
                 onSeek: { controller.seek(to: $0) },
                 onRemove: { id in
@@ -214,6 +215,7 @@ struct ContentView: View {
                 pitchMin: Int(result.pitchMin),
                 pitchMax: Int(result.pitchMax),
                 active: player.activePitches().union(heldPreview.map { [$0] } ?? []),
+                scaleClasses: scaleClasses,
                 onNoteOn: { pitch in
                     heldPreview = pitch
                     player.previewOn(pitch)
@@ -366,62 +368,93 @@ struct ContentView: View {
     }
 
     private var transcriptionOptions: some View {
-        HStack(spacing: 18) {
-            labeled("Sensitivity") {
-                Picker("", selection: $controller.settings.preset) {
-                    ForEach(SensitivityPreset.allCases) { preset in
-                        Text(preset.rawValue).tag(preset)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 268)
-                .disabled(controller.result == nil || controller.isBusy)
-            }
-
-            labeled("Export") {
-                Picker("", selection: $controller.settings.exportMode) {
-                    ForEach(MIDIExportMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .pickerStyle(.menu)
-                .frame(minWidth: 108)
-                .disabled(controller.result == nil)
-                .help(controller.settings.exportMode.detail)
-            }
-
-            if controller.settings.exportMode == .separated {
-                labeled("Style") {
-                    Picker("", selection: $controller.settings.threePartStyle) {
-                        ForEach(ThreePartStyle.allCases) { style in
-                            Text(style.rawValue).tag(style)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 18) {
+                labeled("Sensitivity") {
+                    Picker("", selection: $controller.settings.preset) {
+                        ForEach(SensitivityPreset.allCases) { preset in
+                            Text(preset.rawValue).tag(preset)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 176)
-                    .disabled(controller.result == nil)
-                    .help(controller.settings.threePartStyle.detail)
+                    .frame(width: 268)
+                    .disabled(controller.result == nil || controller.isBusy)
                 }
+
+                labeled("Scale") {
+                    Picker("", selection: $controller.settings.scale) {
+                        ForEach(PitchScale.allCases) { scale in
+                            Text(scale.title).tag(scale)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(minWidth: 124)
+                    .disabled(controller.result == nil || controller.isBusy)
+                    .help("Snap each detected pitch to the nearest note of this scale. Chromatic keeps the detection. A tie snaps down.")
+                }
+
+                labeled("Root") {
+                    Picker("", selection: $controller.settings.root) {
+                        ForEach(0..<12, id: \.self) { pitch in
+                            Text(NoteNames.names[pitch]).tag(pitch)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(minWidth: 64)
+                    .disabled(
+                        controller.settings.scale == .chromatic
+                            || controller.result == nil
+                            || controller.isBusy
+                    )
+                    .help("Tonic of the scale. Chromatic does not use it.")
+                }
+
+                Spacer(minLength: 0)
             }
 
-            labeled("Instrument") {
-                gmInstrumentPicker($controller.settings.program)
-                    .frame(minWidth: 196)
+            HStack(spacing: 18) {
+                labeled("Export") {
+                    Picker("", selection: $controller.settings.exportMode) {
+                        ForEach(MIDIExportMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(minWidth: 108)
                     .disabled(controller.result == nil)
-                    .help("MIDI instrument for preview and export. In 3 Parts + Unified it is used by every part; in Separated it is used by Melody. Theremin plays in the app. Exported MIDI uses Ocarina and adds (Theremin) to the track name.")
+                    .help(controller.settings.exportMode.detail)
+                }
+
+                if controller.settings.exportMode == .separated {
+                    labeled("Style") {
+                        Picker("", selection: $controller.settings.threePartStyle) {
+                            ForEach(ThreePartStyle.allCases) { style in
+                                Text(style.rawValue).tag(style)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 176)
+                        .disabled(controller.result == nil)
+                        .help(controller.settings.threePartStyle.detail)
+                    }
+                }
+
+                labeled("Instrument") {
+                    gmInstrumentPicker($controller.settings.program)
+                        .frame(minWidth: 196)
+                        .disabled(controller.result == nil)
+                        .help("MIDI instrument for preview and export. In 3 Parts + Unified it is used by every part; in Separated it is used by Melody. Theremin plays in the app. Exported MIDI uses Ocarina and adds (Theremin) to the track name.")
+                }
+
+                Spacer(minLength: 0)
             }
 
-            Spacer(minLength: 0)
-        }
-        .overlay(alignment: .bottomLeading) {
             if let recommendation = controller.threePartRecommendation {
                 Text(recommendation)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .offset(y: 16)
             }
         }
-        .padding(.bottom, controller.threePartRecommendation == nil ? 0 : 14)
     }
 
     private var workspaceSelection: Binding<MelographWorkspace> {
@@ -434,8 +467,17 @@ struct ContentView: View {
     private func transcriptionSummary(_ result: Transcription) -> String {
         var line = "\(result.noteCount) notes  ·  \(NoteNames.name(result.pitchMin))–\(NoteNames.name(result.pitchMax))  ·  \(controller.formatTime(result.duration))"
         if result.containsVideo { line += "  ·  video" }
+        if controller.settings.scale != .chromatic {
+            line += "  ·  snapped to \(controller.settings.scale.selectionLabel(root: controller.settings.root))"
+        }
         if controller.editingNotes { line += "  ·  click a note to remove it" }
         return line
+    }
+
+    /// Nil while Chromatic is selected, so the roll and keyboard stay unchanged.
+    private var scaleClasses: Set<Int>? {
+        guard controller.settings.scale != .chromatic else { return nil }
+        return controller.settings.scale.pitchClasses(root: controller.settings.root)
     }
 
     private var hasTimeline: Bool {

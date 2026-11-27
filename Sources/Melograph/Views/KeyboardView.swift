@@ -4,6 +4,8 @@ struct KeyboardView: View {
     let pitchMin: Int
     let pitchMax: Int
     let active: Set<UInt8>
+    /// Pitch classes that belong to the selected scale. Nil leaves every key at full strength.
+    var scaleClasses: Set<Int>? = nil
     var onNoteOn: (UInt8) -> Void
     var onNoteOff: (UInt8) -> Void
 
@@ -58,19 +60,20 @@ struct KeyboardView: View {
 
     private func keyFill(pitch: Int, white: Bool) -> some View {
         let lit = active.contains(UInt8(pitch))
+        let inScale = scaleClasses?.contains(pitch % 12) ?? true
         if white {
+            let resting = inScale
+                ? Color(red: 0.97, green: 0.97, blue: 0.94)
+                : Color(red: 0.78, green: 0.79, blue: 0.81)
             return AnyView(
-                Rectangle().fill(
-                    lit
-                        ? Color.accentColor.opacity(0.85)
-                        : Color(red: 0.97, green: 0.97, blue: 0.94)
-                )
+                Rectangle().fill(lit ? Color.accentColor.opacity(0.85) : resting)
             )
         }
+        let resting = inScale
+            ? Color(red: 0.08, green: 0.08, blue: 0.09)
+            : Color(red: 0.42, green: 0.43, blue: 0.46)
         return AnyView(
-            Rectangle().fill(
-                lit ? Color.accentColor : Color(red: 0.08, green: 0.08, blue: 0.09)
-            )
+            Rectangle().fill(lit ? Color.accentColor : resting)
         )
     }
 

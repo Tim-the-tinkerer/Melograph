@@ -8,10 +8,11 @@ Transcription uses [Basic Pitch](https://github.com/spotify/basic-pitch), the li
 
 - Open **WAV, AIFF, MP3, M4A, AAC, CAF, FLAC** and **video** (MP4, MOV, M4V, and other movies AVFoundation can read)
 - **Drag-and-drop** a file, **File → Open**, or **Record** from the microphone
-- Polyphonic note detection (chords, overlapping notes)
+- Polyphonic note detection (chords, overlapping notes), spread across the CPU cores
 - Live **waveform**, **piano roll**, and **keyboard**
 - Play the original audio or the transcribed MIDI (macOS General MIDI synth), including simultaneous 3-part Bass/Harmony/Melody audition
 - Sensitivity: Strict / Balanced / Sensitive
+- **Scale** and **Root**, matching Glyphone: Chromatic, Major, Minor, Pentatonic, Blues, and Whole tone. Chromatic keeps the detected pitches. Any other scale snaps each note to the nearest scale tone, and a tie snaps down. The piano roll and keyboard dim the pitches outside the scale. Switching back to Chromatic restores the detection
 - **Edit notes** after a transcription: click notes out of the piano roll. Playback and export keep what’s left. ⌘Z puts a note back
 - Instrument picker for the General MIDI set, grouped by family, plus a Theremin. Favorites stay at the top, and Pad 1 sits with the other pads. Theremin plays in the app; a MIDI file stores it as Ocarina, adds `(Theremin)` to the track name, and writes the instrument name Theremin
 - Export either a single-track format-0 MIDI or a 3-part format-1 MIDI (`.mid`)
@@ -31,9 +32,9 @@ Creates and opens `Melograph.app`. Use `--no-launch` to build only.
 swift build -c release   # binary only → .build/release/Melograph
 ```
 
-Requires macOS 13+, Xcode command-line tools.
+Requires macOS 13+, Xcode command-line tools. The build runs the XOR, scale, and transcription self-tests.
 
-To rebuild the bundled transcription worker after changing `Scripts/worker-src.js`:
+To rebuild the bundled transcription worker after changing `Scripts/worker-src.js`, `Scripts/infer-worker-src.js`, or `Scripts/decode-notes.mjs`:
 
 ```bash
 ./Scripts/bundle-web.sh
@@ -46,7 +47,8 @@ To rebuild the bundled transcription worker after changing `Scripts/worker-src.j
 3. Wait while notes are detected (progress is shown in the header).
 4. Press **Play MIDI** (Space) or **Original** / **Video** to compare.
 5. Tweak **Sensitivity** if you want more or fewer notes — re-decode is instant after the first pass.
-6. **Export MIDI** (⌘S) and open the file in a DAW or in Pianola.
+6. Choose a **Scale** and **Root** if you want the pitches pulled onto major, minor, pentatonic, blues, or whole tone. **Chromatic** puts the detected pitches back.
+7. **Export MIDI** (⌘S) and open the file in a DAW or in Pianola. A snapped file’s suggested name includes the scale.
 
 Keyboard: **Space** play/pause MIDI · **⌘O** open · **⇧⌘O** XOR two MIDI files · **⌘S** export · **⌘R** record · **⌘.** stop.
 
@@ -64,7 +66,7 @@ Dim bars in the piano roll are the sources. Bright bars are the interference. **
 
 ## Tech
 
-SwiftUI + AppKit shell. Audio is decoded and resampled to 22 050 Hz mono with `AVAudioFile` / `AVAudioConverter`. Video files are opened with `AVAssetReader`, which pulls the soundtrack (and shows a preview when a picture track is present). Note transcription runs Spotify Basic Pitch (TensorFlow.js) in a hidden `WKWebView`. MIDI is written locally as SMF format 0 (Single Track) or format 1 (3 Parts). Playback uses the macOS DLS General MIDI synth via `AVAudioEngine`, plus an in-app Theremin. 3 Parts auditions Bass, Harmony, and Melody simultaneously on separate MIDI channels with either a Unified or Separated timbre style.
+SwiftUI + AppKit shell. Audio is decoded and resampled to 22 050 Hz mono with `AVAudioFile` / `AVAudioConverter`. Video files are opened with `AVAssetReader`, which pulls the soundtrack (and shows a preview when a picture track is present). Note transcription runs Spotify Basic Pitch (TensorFlow.js, WASM) in a hidden `WKWebView`. The audio is split into the model’s windows. Up to four workers run at once, and each worker is replaced after a batch so a long file does not exhaust the web process. MIDI is written locally as SMF format 0 (Single Track) or format 1 (3 Parts). Playback uses the macOS DLS General MIDI synth via `AVAudioEngine`, plus an in-app Theremin. 3 Parts auditions Bass, Harmony, and Melody simultaneously on separate MIDI channels with either a Unified or Separated timbre style.
 
 Basic Pitch is licensed under Apache 2.0. See [NOTICE](NOTICE).
 

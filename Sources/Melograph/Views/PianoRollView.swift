@@ -7,6 +7,8 @@ struct PianoRollView: View {
     let pitchMin: UInt8
     let pitchMax: UInt8
     let active: Set<UInt8>
+    /// Pitch classes in the selected scale. Nil draws every row the usual way.
+    var scaleClasses: Set<Int>? = nil
     var ghosts: [NoteEvent] = []
     var editing = false
     var onSeek: (TimeInterval) -> Void
@@ -103,7 +105,12 @@ struct PianoRollView: View {
         for i in 0..<layout.pitchCount {
             let pitch = layout.pitchHi - i
             let y = 4 + CGFloat(i) * layout.rowH
-            if NoteNames.isBlackKey(pitch) {
+            let inScale = scaleClasses?.contains(pitch % 12) ?? true
+            if !inScale {
+                var row = Path()
+                row.addRect(CGRect(x: layout.leftGutter, y: y, width: usable, height: layout.rowH))
+                ctx.fill(row, with: .color(Color.primary.opacity(0.09)))
+            } else if NoteNames.isBlackKey(pitch) {
                 var row = Path()
                 row.addRect(CGRect(x: layout.leftGutter, y: y, width: usable, height: layout.rowH))
                 ctx.fill(row, with: .color(Color.primary.opacity(0.045)))
